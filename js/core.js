@@ -1,5 +1,5 @@
 // YamaMiru：共通の道具・地図・標高タイル・稜線の計算
-(window.YAMA_FV = window.YAMA_FV || {}).core = 3;
+(window.YAMA_FV = window.YAMA_FV || {}).core = 4;
 const TOKEN = 'pk.eyJ1IjoiaG9yaWhha28iLCJhIjoiY211djd0ejljMDA5ZjMycHYxaTY3M3BsdSJ9.a1yefJYynC4k_YvllM5DVw';
 mapboxgl.accessToken = TOKEN;
 const $ = id => document.getElementById(id);
@@ -150,28 +150,76 @@ function placeObs() {
 }
 
 // ---------- 標高タイル（国土地理院） ----------
+// 版18：tiles の中身は Float32Array（高さ）か null（海など、データのないタイル＝0m）。読めなかったタイルは入れない（＝分からない）
+// 読めたタイルはスマホ（ブラウザの Cache Storage「yama-dem-v1」）に残し、次からは先に使う。1年たったら取り直す。2000枚を超えたら長く使っていないものから消す
 const tc = document.createElement('canvas'); tc.width = tc.height = 256;
 const tcx = tc.getContext('2d', {willReadFrequently:true});
+const DEM_CACHE = 'yama-dem-v1', DEM_MAX = 2000, DEM_KEEP = 365 * 86400000, DEM_TOUCH = 30 * 86400000, DEM_WAIT = 10000;
+const demUrl = key => `https://cyberjapandata.gsi.go.jp/xyz/dem_png/${key}.png`;
+const demBusy = new Map();   // 読み込み中のタイル（同じタイルを二重に取りに行かない）
+let demCacheP = null;
+function demCache() {
+  if (!demCacheP) demCacheP = (typeof caches !== 'undefined' ? caches.open(DEM_CACHE) : Promise.reject(new Error('no cache'))).catch(() => null);
+  return demCacheP;
+}
+function demPut(c, key, blob, t) { // blob が null なら「データなし（海など）」の印
+  if (!c) return;
+  const now = Date.now(), h = {'x-yama-t':String(t || now), 'x-yama-u':String(now), 'x-yama-n':String(blob ? blob.size : 0)};
+  if (blob) h['Content-Type'] = 'image/png'; else h['x-yama-none'] = '1';
+  c.put(demUrl(key), new Response(blob || '', {headers:h})).catch(() => {});
+}
 function tileXY(lon, lat, z) {
   const n = 2 ** z, r = lat * Math.PI / 180;
   return [(lon + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
 }
-async function loadTile(z, x, y) {
+async function decodeTile(blob) {
+  const bmp = await createImageBitmap(blob);
+  tcx.clearRect(0, 0, 256, 256); tcx.drawImage(bmp, 0, 0);
+  const d = tcx.getImageData(0, 0, 256, 256).data, a = new Float32Array(65536);
+  for (let i = 0; i < 65536; i++) {
+    const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
+    a[i] = v === 8388608 ? 0 : (v < 8388608 ? v : v - 16777216) * 0.01;
+  }
+  return a;
+}
+// 1枚読む。スマホに残した分 → なければネット（10秒で打ち切り、だめなら2秒おいてもう1回）。読めなければ tiles に入れない
+async function loadTile(z, x, y, run) { // run：loadAll の中の状態 {fail:続けて失敗した数}。続けて8枚失敗したら、残りはネットに取りに行かない
   const key = z + '/' + x + '/' + y;
   if (tiles.has(key)) return;
-  tiles.set(key, null);
-  try {
-    const r = await fetch(`https://cyberjapandata.gsi.go.jp/xyz/dem_png/${key}.png`);
-    if (!r.ok) return;
-    const bmp = await createImageBitmap(await r.blob());
-    tcx.clearRect(0, 0, 256, 256); tcx.drawImage(bmp, 0, 0);
-    const d = tcx.getImageData(0, 0, 256, 256).data, a = new Float32Array(65536);
-    for (let i = 0; i < 65536; i++) {
-      const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
-      a[i] = v === 8388608 ? 0 : (v < 8388608 ? v : v - 16777216) * 0.01;
+  if (demBusy.has(key)) return demBusy.get(key);
+  const job = (async () => {
+    const c = await demCache();
+    if (c) {
+      try {
+        const hit = await c.match(demUrl(key));
+        if (hit) {
+          const t = Number(hit.headers.get('x-yama-t')) || 0, u = Number(hit.headers.get('x-yama-u')) || t, none = hit.headers.get('x-yama-none') === '1';
+          if (Date.now() - t < DEM_KEEP) {
+            const blob = none ? null : await hit.blob();
+            tiles.set(key, blob ? await decodeTile(blob) : null);
+            if (Date.now() - u > DEM_TOUCH) demPut(c, key, blob, t); // 使った印を付け直す（長く使っていないものから消すため）
+            return;
+          }
+        }
+      } catch (e) {}
     }
-    tiles.set(key, a);
-  } catch (e) {}
+    for (let i = 0; i < 2; i++) {
+      if (run && run.fail >= 8) return;            // 電波がない・とても弱い：残りは取りに行かない（「もう一度」で取り直す）
+      if (i) { if (navigator.onLine === false) break; await sleep(2); }
+      try {
+        const r = await tfetch(demUrl(key), {}, DEM_WAIT);
+        if (r.status === 404) { tiles.set(key, null); demPut(c, key, null); if (run) run.fail = 0; return; } // 海など、データのないタイル
+        if (!r.ok) continue;
+        const blob = await r.blob(), a = await decodeTile(blob);
+        tiles.set(key, a); demPut(c, key, blob);
+        if (run) run.fail = 0;
+        return;
+      } catch (e) {}
+    }
+    if (run) run.fail++;
+  })();
+  demBusy.set(key, job);
+  try { await job; } finally { demBusy.delete(key); }
 }
 function tileList(c, m, z) {
   const dLat = m / 110574, dLon = m / (111320 * Math.cos(c[1] * Math.PI / 180));
@@ -180,13 +228,17 @@ function tileList(c, m, z) {
     for (let y = Math.floor(y0); y <= Math.floor(y1); y++) list.push([z, x, y]);
   return list;
 }
+// 全部読む。返り値：{n:枚数, miss:読めなかった枚数}
 async function loadAll(list) {
   let i = 0, done = 0;
+  const run = {fail:0};
   const worker = async () => {
-    while (i < list.length) { const t = list[i++]; await loadTile(...t); done++; status(`地形を読み込み中… ${done}/${list.length}`); }
+    while (i < list.length) { const t = list[i++]; await loadTile(...t, run); done++; status(`地形を読み込み中… ${done}/${list.length}`); }
   };
   await Promise.all(Array.from({length:8}, worker));
+  return {n:list.length, miss:list.filter(t => !tiles.has(t.join('/'))).length};
 }
+// 高さ（m）。タイルを読めていなければ null（分からない）
 function elevZ(lon, lat, z) {
   const [xf, yf] = tileXY(lon, lat, z), x = Math.floor(xf), y = Math.floor(yf);
   const a = tiles.get(z + '/' + x + '/' + y);
@@ -194,9 +246,29 @@ function elevZ(lon, lat, z) {
   if (!a) return 0;
   return a[Math.min(255, Math.floor((yf - y) * 256)) * 256 + Math.min(255, Math.floor((xf - x) * 256))];
 }
+// 近くは細かい地形（z12）、なければ粗い地形（z10）。両方なければ null
 function elev(p, d) {
   if (d < NEAR) { const h = elevZ(p[0], p[1], 12); if (h !== null) return h; }
-  return elevZ(p[0], p[1], 10) ?? 0;
+  return elevZ(p[0], p[1], 10);
+}
+// スマホに残した地形の枚数と大きさ（くわしい操作の「スマホに残した地形」）
+async function demStat() {
+  const c = await demCache(); if (!c) return null;
+  const rs = await c.matchAll();
+  return {n:rs.length, bytes:rs.reduce((s, r) => s + (Number(r.headers.get('x-yama-n')) || 0), 0), rs};
+}
+// 多すぎたら、長く使っていないものから消す（2000枚 → 1800枚まで）
+async function demPrune() {
+  try {
+    const c = await demCache(), st = await demStat(); if (!c || !st || st.n <= DEM_MAX) return;
+    const u = r => Number(r.headers.get('x-yama-u')) || Number(r.headers.get('x-yama-t')) || 0;
+    const old = st.rs.sort((a, b) => u(a) - u(b)).slice(0, st.n - Math.round(DEM_MAX * 0.9));
+    for (const r of old) await c.delete(r.url);
+  } catch (e) {}
+}
+async function demClear() {
+  try { await caches.delete(DEM_CACHE); } catch (e) {}
+  demCacheP = null;
 }
 
 // ---------- 稜線の計算 ----------
@@ -206,8 +278,8 @@ async function computeProfile(h0) {
     const az = i * STEP; let d = 30, b = 0, mx = -90;
     while (d <= MAXD) {
       while (b < BANDS.length && d > BANDS[b]) { cum[b][i] = mx; b++; }
-      const a = ang(elev(dest(obs, az, d), d), d, h0);
-      if (a > mx) mx = a;
+      const h = elev(dest(obs, az, d), d);
+      if (h !== null) { const a = ang(h, d, h0); if (a > mx) mx = a; } // 版18：地形を読めなかった所は外す
       d += Math.max(30, d * 0.008);
     }
     for (; b < BANDS.length; b++) cum[b][i] = mx;

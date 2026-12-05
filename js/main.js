@@ -157,6 +157,40 @@ $('offMinus').onclick = () => changeOffset(-2);
 $('offPlus').onclick = () => changeOffset(2);
 showOffset();
 
+// ---------- 版18：地形を読めなかったときの帯・スマホに残した地形 ----------
+(function () {
+  const st = document.createElement('style');
+  st.textContent = '#demWarn{margin:4px 8px;padding:6px 10px;border:1px solid #e0b84a;border-radius:8px;background:#fff6d6;color:#5c4400;font-size:13px;line-height:1.5}' +
+    '#demWarn button{margin:0 0 0 6px;padding:2px 12px;font-size:13px;border-radius:14px;border:1px solid #b08200;background:#fff;color:#7a5a00}' +
+    'body.dark #demWarn{background:#3a3220;border-color:#8a7330;color:#f3e2b0}body.dark #demWarn button{background:#28322e;color:#f3e2b0;border-color:#8a7330}' +
+    '#demRow{margin:6px 0;font-size:13px}#demRow button{padding:2px 10px;font-size:13px}';
+  document.head.appendChild(st);
+})();
+// d：loadAll の返り値 {n, miss}（null なら消す）、obsUnknown：いまいる場所の高さが分からない
+function showDemWarn(d, obsUnknown) {
+  let el = $('demWarn');
+  if (!d || !d.miss) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'demWarn'; const pb = $('panoBox'); pb.parentNode.insertBefore(el, pb); } // 山並みのすぐ上（知らせの帯と重ならないよう、山並みの箱の外）
+  el.textContent = obsUnknown ? '⚠ いまいる場所の高さが分かりません。見える山が実際より少なく出ています'
+    : `⚠ 地形の一部（${d.miss}/${d.n}枚）を読み込めませんでした。山並みが実際より低く出ることがあります`;
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = 'もう一度';
+  b.onclick = () => { if (!running && obs) run(obs, runOpt); };
+  el.appendChild(b);
+}
+async function showDemInfo() {
+  const el = $('demInfo'); if (!el) return;
+  let st = null; try { st = await demStat(); } catch (e) {}
+  if (!st) { el.textContent = 'この端末では残せません'; $('demClr').style.display = 'none'; return; }
+  el.textContent = st.n ? `${st.n.toLocaleString()}枚（約${(st.bytes / 1048576).toFixed(st.bytes < 10485760 ? 1 : 0)}MB）` : 'まだありません';
+  $('demClr').style.display = st.n ? '' : 'none';
+}
+if ($('demClr')) $('demClr').onclick = async () => {
+  if (running) return;
+  if (!confirm('スマホに残した地形を消します。次に計算するときに、また読み込みます（図鑑などの記録は消えません）。よろしいですか？')) return;
+  await demClear(); showDemInfo();
+};
+showDemInfo();
+
 // ---------- 実行 ----------
 async function run(p, opt = {}) { // opt：{gps:GPSで取った, acc:GPSの誤差m, preview:予習で選んだ山}
   if (running) return;
@@ -164,7 +198,7 @@ async function run(p, opt = {}) { // opt：{gps:GPSで取った, acc:GPSの誤�
   lowAcc = !!(opt.gps && opt.acc > 1000);
   running = true; obs = p; selIdx = -1; prof = null; labels = []; allVis = []; baseVis = []; extraVis = []; extraFor = null; extraDone = false;
   searchId++; $('hits').textContent = ''; $('astro').textContent = '';
-  showErr(''); draw(); showInfo(); placeObs();
+  showErr(''); showDemWarn(null); draw(); showInfo(); placeObs();
   updatePlace(); // 場所スタンプ用の市区町村名を裏側で調べる
   const errs = [];
   let staleRegion = null;
@@ -178,9 +212,11 @@ async function run(p, opt = {}) { // opt：{gps:GPSで取った, acc:GPSの誤�
       const center = [+obs[0].toFixed(2), +obs[1].toFixed(2)];
       listP = fetchRegion(center).then(s => s.list).catch(e => { errs.push('Wikidata：' + errText(e, WD_WAIT)); return null; });
     }
-    await loadAll(tileList(obs, MAXD, 10).concat(tileList(obs, NEAR + 2000, 12)));
+    const dem = await loadAll(tileList(obs, MAXD, 10).concat(tileList(obs, NEAR + 2000, 12)));
     // 予習では、地形データの高さが山頂より低く出ることがあるので、一覧の標高と高いほうを使う
-    curH0 = Math.max(elev(obs, 0), opt.preview ? opt.preview.h || 0 : 0) + Math.max(0, Number($('eye').value) || 0);
+    const hObs = elev(obs, 0); // 版18：読めなければ null（いまいる場所の高さが分からない）
+    showDemWarn(dem, hObs === null && !opt.preview);
+    curH0 = Math.max(hObs || 0, opt.preview ? opt.preview.h || 0 : 0) + Math.max(0, Number($('eye').value) || 0);
     prof = await computeProfile(curH0);
     draw(); showAstro(); // 山並み（と太陽・月）を先に表示
     status(reg ? '山名を判定中…' : 'この地域の山の一覧を取得中…（初回のみ、最大70秒ほど）');
@@ -203,6 +239,7 @@ async function run(p, opt = {}) { // opt：{gps:GPSで取った, acc:GPSの誤�
     summitAfter(opt); // 山頂にいるかの確認と、ここから見える名山
   } catch (e) { showErr('計算エラー：' + e.message); }
   finally { running = false; }
+  demPrune().then(showDemInfo); // 版18：スマホに残した地形が多すぎたら古いものから消す
   if ($('many').checked) addExtra();
   // 裏側で：古くなった地域の取り直し → 百名山の印の取り直し → 名山リストの読み込み
   (staleRegion ? fetchRegion(staleRegion.c).catch(() => {}) : Promise.resolve()).then(retryF100)
