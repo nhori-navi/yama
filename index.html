@@ -18,8 +18,8 @@ try { var P = window.parent; if (P !== window && typeof P.miruTheme === 'functio
 <script>
 // 版の決まり：YAMA_V はアプリの版。YAMA_NEED は版の印を付けたファイルと、その必要な版（各ファイルの先頭の YAMA_FV と比べる）
 // ファイルを直したら、そのファイルの ?v= と先頭の印と、ここの数字をそろえて上げる
-window.YAMA_V = 17; window.YAMA_DATE = '2026-11-01';
-window.YAMA_NEED = {core:3, zukan:3, app:1, help:14, inapp:17, layout:14, theme:16};
+window.YAMA_V = 18; window.YAMA_DATE = '2026-12-05';
+window.YAMA_NEED = {core:4, zukan:3, app:1, help:15, inapp:17, layout:14, theme:16};
 </script>
 <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.0/mapbox-gl.css" rel="stylesheet">
 <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.0/mapbox-gl.js"></script>
@@ -54,6 +54,7 @@ window.YAMA_NEED = {core:3, zukan:3, app:1, help:14, inapp:17, layout:14, theme:
     <input type="range" id="skyT" min="0" max="960" step="5"><button id="skyNow">いま</button>
     <div class="scale"><span>16時</span><span>20時</span><span>0時</span><span>4時</span><span>8時</span></div>
   </div>
+  <div id="demRow">🗻 スマホに残した地形：<span id="demInfo">…</span> <button id="demClr" type="button">消す</button></div>
   <div id="viewBox"></div>
   <div id="dirInfo"></div>
   <div id="aim"></div>
@@ -130,7 +131,7 @@ window.YAMA_NEED = {core:3, zukan:3, app:1, help:14, inapp:17, layout:14, theme:
   <div class="note" style="margin-top:14px">予報は雲・雨・見通し・湿度から計算した目安です。遠くの山の「かすみ」は予報が苦手なので、100km以上先の山は外れることがあります。山頂だけにかかる雲は分かりません。<br>天気データ：<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>（CC BY 4.0）</div>
 </div>
 <!-- 読み込む順番に意味があります（main.js のあとは app.js・help.js・layout.js・inapp.js だけ） -->
-<script src="js/core.js?v=3"></script>
+<script src="js/core.js?v=4"></script>
 <script src="js/peaks.js?v=1"></script>
 <script src="js/astro.js?v=1"></script>
 <script src="js/y100.js?v=1"></script>
@@ -147,9 +148,9 @@ window.YAMA_NEED = {core:3, zukan:3, app:1, help:14, inapp:17, layout:14, theme:
 <script src="js/skyline.js?v=1"></script>
 <script src="js/camsky.js?v=1"></script>
 <script src="js/backup.js?v=1"></script>
-<script src="js/main.js?v=15"></script>
+<script src="js/main.js?v=16"></script>
 <script src="js/app.js?v=1"></script>
-<script src="js/help.js?v=14"></script>
+<script src="js/help.js?v=15"></script>
 <!-- 版14：画面の並べ替え（山並みを上に、よく使うボタンを下に固定） -->
 <script src="js/layout.js?v=14"></script>
 <script src="js/theme.js?v=16"></script>
